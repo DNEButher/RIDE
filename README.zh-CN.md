@@ -1,10 +1,16 @@
-# FSDA — 面向夜间目标检测的频段交换扩散增广 (Frequency-Swapped Diffusion Augmentation)
+# RIDE — 面向夜间目标检测的两阶段数据引擎 (Two-Stage Data Engine)
 
 [English](README.md) | 简体中文
 
-论文《*Frequency-Swapped Diffusion Augmentation for Nighttime Object Detection*》官方代码。
+论文《*RIDE: A Two-Stage Data Engine for Nighttime Object Detection*》官方代码 (在审)。
 
-FSDA 把**带标注的白天图像**变成夜间训练视图，全程不改动任何标注。方法对同一张白天图以相同的随机 draws 生成两个"亲本"，再在频率域重组：
+引擎包含两个阶段 + 一个部署判据：
+
+- **Stage I — FSDA** (频段交换扩散增广, `generation/`) 把带标注的白天图像渲染成夜间训练视图，全程不改动任何标注。
+- **Stage II — SPIN** (跨尺度贴回注入, `spin/`) 向渲染宿主注入稀有类的夜间目标。
+- **部署门控** (`gate/`) 用三个廉价信号判断引擎值不值得在一个新域上跑。
+
+方法对同一张白天图以相同的随机 draws 生成两个"亲本"，再在频率域重组：
 
 ```
 白天图 ──┬─ 光度退化链 (gamma / 色彩增益 / 噪声 / 眩光)
@@ -51,6 +57,8 @@ training/
   train_yolo.py           YOLO11n 微调 (公平性协议)
 evaluation/
   evaluate.py             BDD 夜间测试集上的 pooled mAP50 / mAP50-95
+spin/                     Stage II — SPIN 稀有类贴回注入 (见 spin/README.md)
+gate/                     部署门控 — 三信号 fire/decline 探针 (见 gate/README.md)
 splits/
   bdd_day_train.txt       6,999 个白天训练 stem (论文的 7k 池)
   bdd_night_test.txt      3,877 个夜间测试 stem (留出集)
@@ -128,6 +136,22 @@ python generation/diffusion_parent.py --config configs/fsda_sigma8.yaml --shard 
 #      gamma/噪声/眩光 draws 保持配对)
 ```
 
+## Stage II — SPIN 与部署门控
+
+SPIN 解决 FSDA 解决不了的问题：当所有增广视图都来自已含该类的白天图时，
+稀有类依然稀有。流程简述——收集稀有类白天框池 (bicycle / bus / truck,
+20–64 px)，把贴入的目标放在 2× 放大的裁块画布上用布局条件扩散模型生成，
+按宿主的夜间统计量重新调色 (μσ 对齐 + 从 FSDA 夜域测出的逐类亮度偏移,
+免调参)，再以**原始尺度**羽化贴回宿主图 (r = 12 px) 并镜像标签。全部
+发生在训练之前——检测器保持零额外推理开销。seed-42 数字：FSDA 0.4664 →
+RIDE **0.4789** mAP50, bicycle +5.18 pp (三种子复现 +5.18/+4.12/+1.82),
+bicycle 小目标 AP 4.05 → 8.16。脚本与细节见 [`spin/README.md`](spin/README.md)。
+
+在新夜域上跑引擎之前，部署门控从约 400 张无标注校准图测三个信号 (标签
+重叠 q / 基线余量 h / 夜预算稀缺度 s)，三信号全过才 fire——五域回溯
+验证 8 次判读 (7 对 1 保守, 零误放)，并在 ONCE 夜域上做了预注册前瞻验证
+(fire truck×1000 → truck AP50 翻倍)。脚本见 [`gate/README.md`](gate/README.md)。
+
 ## 主要结果 (BDD100K 夜间测试集, 3,877 张, YOLO11n)
 
 | 训练集 (7k 白天 + 7k 增广) | mAP50 (3 种子均值 ± 标准差) | mAP50-95† |
@@ -138,8 +162,11 @@ python generation/diffusion_parent.py --config configs/fsda_sigma8.yaml --shard 
 | + 扩散亲本 (ours)         | 0.4615 ± 0.0095 | 0.2638 |
 | + FSDA-uniform (w≡1)     | 0.4631 ± 0.0044 | 0.2691 |
 | **+ FSDA (自适应, 默认)** | **0.4666 ± 0.0014** | **0.2692** |
+| + FSDA + SPIN (完整 RIDE 引擎)‡ | 0.4789 | — |
 
 † mAP50-95 为 seed42 单次评测 (与 mAP50 同一冻结评测协议)。
+‡ RIDE 行为 seed-42 运行; 其稀有类增益的三种子复现 (bicycle
++5.18/+4.12/+1.82 pp, 3/3 为正) 见论文。
 自适应形式对纯白天基线的逐种子配对增益为 +4.7 / +3.3 / +5.1 pp (3/3 为正)，
 高于全交换形式的 +3.97 pp 均值——两类消融 (父本、交换方向、权重形式) 与
 因子归因见论文。

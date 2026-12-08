@@ -1,10 +1,16 @@
-# FSDA — Frequency-Swapped Diffusion Augmentation for Nighttime Object Detection
+# RIDE — A Two-Stage Data Engine for Nighttime Object Detection
 
 English | [简体中文](README.zh-CN.md)
 
-Official code for the paper *"Frequency-Swapped Diffusion Augmentation for Nighttime Object Detection"*.
+Official code for the paper *"RIDE: A Two-Stage Data Engine for Nighttime Object Detection"* (under review).
 
-FSDA turns **annotated daytime images** into nighttime training views without touching a single annotation. For each daytime image, the method generates two "parents" with identical random draws, then recomposes them in the frequency domain:
+The engine has two stages plus a deployment gate:
+
+- **Stage I — FSDA** (frequency-swapped diffusion augmentation, `generation/`) renders annotated daytime images into nighttime training views without touching a single annotation.
+- **Stage II — SPIN** (scale-crossed paste injection, `spin/`) injects rare-class nighttime objects into the rendered hosts.
+- **Deployment gate** (`gate/`) decides from three cheap signals whether the engine is worth running on a new domain.
+
+For each daytime image, FSDA generates two "parents" with identical random draws, then recomposes them in the frequency domain:
 
 ```
 daytime image --+- photometric degradation chain (gamma / color gain / noise / flare)
@@ -52,6 +58,8 @@ training/
   train_yolo.py           YOLO11n fine-tuning (fairness protocol)
 evaluation/
   evaluate.py             pooled mAP50 / mAP50-95 on the BDD night test set
+spin/                     Stage II - SPIN: rare-class paste injection (see spin/README.md)
+gate/                     deployment gate: three-signal fire/decline probe (see gate/README.md)
 splits/
   bdd_day_train.txt       6,999 daytime training stems (the 7k pool of the paper)
   bdd_night_test.txt      3,877 nighttime test stems (held-out set)
@@ -130,6 +138,27 @@ python generation/diffusion_parent.py --config configs/fsda_sigma8.yaml --shard 
 #      gamma/noise/flare draws stay paired for every image)
 ```
 
+## Stage II — SPIN and the deployment gate
+
+SPIN addresses what FSDA cannot: rare classes stay rare when every augmented view
+comes from a daytime image that already contains them. In short — collect a
+rare-class day pool (bicycle / bus / truck, 20–64 px), generate each pasted
+object on a 2×-scaled crop canvas with a layout-conditioned diffusion model,
+re-tone it to the host's night statistics (μσ alignment + per-class luminance
+delta measured from the FSDA night domain, no per-run tuning), then paste it back
+into the original host **at its true scale** with feathered blending (r = 12 px)
+and mirror the labels. Everything happens before training — the detector keeps
+zero extra inference cost. Seed-42 numbers: FSDA 0.4664 → RIDE **0.4789** mAP50,
+bicycle +5.18 pp (three-seed replication +5.18/+4.12/+1.82), bicycle
+small-object AP 4.05 → 8.16. Scripts and details: [`spin/README.md`](spin/README.md).
+
+Before running the engine on a new night domain, the deployment gate measures
+three signals from ~400 unlabeled calibration images (label overlap q, baseline
+headroom h, night-budget scarcity s) and fires only when all three pass —
+validated retrospectively on five domains (8 calls: 7 correct, 1 conservative,
+zero wrong fires) and prospectively, pre-registered on ONCE-night
+(fired truck ×1000 → truck AP50 doubled). Scripts: [`gate/README.md`](gate/README.md).
+
 ## Main results (BDD100K night test set, 3,877 images, YOLO11n)
 
 | Training set (7k daytime + 7k augmented) | mAP50 (3-seed mean ± std) | mAP50-95† |
@@ -140,8 +169,11 @@ python generation/diffusion_parent.py --config configs/fsda_sigma8.yaml --shard 
 | + Diffusion Parent (ours)              | 0.4615 ± 0.0095 | 0.2638 |
 | + FSDA-uniform (w ≡ 1)                | 0.4631 ± 0.0044 | 0.2691 |
 | **+ FSDA (adaptive, default)**         | **0.4666 ± 0.0014** | **0.2692** |
+| + FSDA + SPIN (full RIDE engine)‡      | 0.4789 | — |
 
 † mAP50-95 is a single seed-42 evaluation (same frozen evaluation protocol as mAP50).
+‡ The RIDE row is a seed-42 run; the three-seed replication of its rare-class
+gain (+5.18/+4.12/+1.82 pp on bicycle, 3/3 positive) is reported in the paper.
 Per-seed paired gains of the adaptive form over the daytime-only baseline are
 +4.7 / +3.3 / +5.1 pp (3/3 positive), above the +3.97 pp mean of the full-swap
 form — both families of ablations (parents, swap direction, weight form) and the
